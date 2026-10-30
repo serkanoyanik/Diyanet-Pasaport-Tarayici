@@ -1,0 +1,128 @@
+#!/bin/bash
+set -e
+
+# Dosya izinlerini ayarla
+if [ -f "/opt/HacPasaport/pasaport.sh" ]; then
+    chmod +x /opt/HacPasaport/pasaport.sh
+fi
+if [ -f "/opt/HacPasaport/sc.sh" ]; then
+    chmod +x /opt/HacPasaport/sc.sh
+fi
+if [ -f "/opt/HacPasaport/patch_opencv.py" ]; then
+    chmod +x /opt/HacPasaport/patch_opencv.py
+fi
+if [ -f "/opt/HacPasaport/app/script/install.sh" ]; then
+    chmod +x /opt/HacPasaport/app/script/install.sh
+fi
+if [ -f "/opt/HacPasaport/app/script/sertifika.py" ]; then
+    chmod +x /opt/HacPasaport/app/script/sertifika.py
+fi
+
+# Gömülü Java 8u241 (Seçenek C). Sistem Java'sına dokunulmaz.
+JRE241_HOME="/opt/HacPasaport/jre241"
+JRE241_VENDOR_DEB="/opt/HacPasaport/vendor/oracle-java8-jre_8u241_amd64.deb"
+
+if [ ! -x "$JRE241_HOME/bin/java" ] && [ -f "$JRE241_VENDOR_DEB" ]; then
+    echo "Gömülü Java 8u241 bulunamadı; vendor deb'inden çıkarılıyor..."
+    JRE241_TMP="$(mktemp -d)"
+    if dpkg-deb -x "$JRE241_VENDOR_DEB" "$JRE241_TMP" &&
+       [ -d "$JRE241_TMP/usr/lib/jvm/oracle-java8-jre-amd64" ]; then
+        mkdir -p "$JRE241_HOME"
+        cp -a "$JRE241_TMP/usr/lib/jvm/oracle-java8-jre-amd64/." "$JRE241_HOME/"
+    fi
+    rm -rf "$JRE241_TMP"
+fi
+
+if [ ! -x "$JRE241_HOME/bin/java" ]; then
+    echo "HATA: Gömülü Java 8u241 bulunamadı: $JRE241_HOME" >&2
+    exit 1
+fi
+
+if ! "$JRE241_HOME/bin/java" -version 2>&1 | grep -q '1\.8\.0_241'; then
+    echo "HATA: Gömülü Java sürümü 8u241 değil: $JRE241_HOME" >&2
+    "$JRE241_HOME/bin/java" -version >&2 2>&1 || true
+    exit 1
+fi
+
+# JRE dosyalarının çalıştırma izinlerini koru.
+chmod -R u+rwX,go+rX "$JRE241_HOME" 2>/dev/null || true
+echo "Gömülü Java 8u241 doğrulandı: $JRE241_HOME"
+
+# OpenCV jar arşivini çıkar
+if [ -f "/opt/HacPasaport/opencv-3.4.2-0.jar.tar.gz" ]; then
+    cd /opt/HacPasaport/
+    tar -xzf opencv-3.4.2-0.jar.tar.gz
+    rm -f opencv-3.4.2-0.jar.tar.gz
+    echo "OpenCV jar arşivi çıkarıldı"
+fi
+
+# glibc 2.41 (Pardus 25) execstack isteyen kütüphaneleri yüklemiyor.
+# OpenCV 3.4.2 jar'ındaki .so dosyalarının execstack bayrağını temizle.
+if [ -f "/opt/HacPasaport/opencv-3.4.2-0.jar" ]; then
+    if [ -f "/opt/HacPasaport/patch_opencv.py" ]; then
+        python3 /opt/HacPasaport/patch_opencv.py /opt/HacPasaport/opencv-3.4.2-0.jar || {
+            echo "HATA: OpenCV jar dosyası düzeltilemedi!" >&2
+            exit 1
+        }
+    else
+        echo "HATA: /opt/HacPasaport/patch_opencv.py bulunamadı!" >&2
+        exit 1
+    fi
+fi
+
+# Java 8 truststore'unu (GlobalSign ara sertifikası) önceden hazırla.
+# Gömülü JRE kullanılır; sistem Java'sına dokunulmaz.
+if [ -f "/opt/HacPasaport/app/script/sertifika.py" ] && command -v python3 >/dev/null 2>&1; then
+    if ! python3 /opt/HacPasaport/app/script/sertifika.py "$JRE241_HOME"; then
+        echo "UYARI: Java truststore hazırlanamadı; GUI kurulumu tekrar deneyecek."
+    fi
+fi
+
+# pcscd socket'ini etkinleştir (Debian 13'te init script yok).
+if systemctl list-unit-files pcscd.socket >/dev/null 2>&1; then
+    systemctl enable --now pcscd.socket 2>/dev/null || true
+fi
+
+# Desktop dosyası izinlerini ayarla
+if [ -f "/usr/share/applications/diyanet-pasaport-kurulum.desktop" ]; then
+    chmod 644 /usr/share/applications/diyanet-pasaport-kurulum.desktop
+fi
+
+# update-desktop-database çalıştır
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications
+fi
+
+# Uygulama menüsü kısayolu oluştur (GUI kurulum aracı için)
+echo "Uygulama menüsü kısayolu oluşturuluyor..."
+
+# Pasaport-Tarayıcı-Kurulum.desktop dosyasını oluştur
+cat > /tmp/Pasaport-Tarayıcı-Kurulum.desktop <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Pasaport Tarayıcı Kurulum
+Comment=Diyanet Pasaport Tarayıcı Kurulum ve Yönetim Aracı
+Exec=python3 /opt/HacPasaport/app/app.py
+Icon=/opt/HacPasaport/app/icons/canon-lide-210.png
+Categories=Utility;
+Terminal=false
+StartupNotify=false
+EOF
+
+# Sistem genelinde uygulama menüsüne ekle
+if [ -d "/usr/share/applications" ]; then
+    cp /tmp/Pasaport-Tarayıcı-Kurulum.desktop /usr/share/applications/
+    chmod 644 /usr/share/applications/Pasaport-Tarayıcı-Kurulum.desktop
+    echo "Uygulama menüsü kısayolu oluşturuldu: /usr/share/applications/Pasaport-Tarayıcı-Kurulum.desktop"
+fi
+
+# Geçici dosyayı temizle
+rm -f /tmp/Pasaport-Tarayıcı-Kurulum.desktop
+
+# NOT: Masaüstü kısayolu sadece GUI'den "Kurulumu Başlat" butonuna basıldığında
+# seçilen kullanıcı için oluşturulacak. Bu işlem install.sh scripti tarafından yapılacak.
+echo "Masaüstü kısayolu GUI kurulumu sırasında seçilen kullanıcı için oluşturulacak."
+
+echo "HacPasaport Kurulum paketi başarıyla kuruldu!"
+echo "Uygulamalar menüsünden 'Pasaport Tarayıcı Kurulum' uygulamasını çalıştırabilirsiniz."
