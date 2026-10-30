@@ -109,3 +109,7 @@ logs/
 # Proje özel dosyaları
 # Bu dosyalar projenin çalışması için gerekli değil
 # veya çok büyük olduğu için git'e gönderilmemeli diyanet-pasaport-kurulum_*.deb
+
+build.sh
+PLAN-java8-241.md
+plan.md
